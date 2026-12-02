@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-01
+
 ### Added
 
 - Reactive streams with method-based operators, `Collect`, range-over-func consumption with `All`, and context-aware subscriptions.
