@@ -14,6 +14,7 @@
 // [Observable.MapAsync] and [Observable.MapAsyncOrdered] run a slow
 // transformation, such as a call to another service, on a bounded number of
 // goroutines, holding back the source while they are all busy.
+// [Buffer] groups values into batches bounded by count and elapsed time.
 //
 // Sources include [Just], [Range], [FromSeq], [FromChannel], [Interval],
 // [Empty], [Fail] and [Merge]; [New] builds a custom source from a
