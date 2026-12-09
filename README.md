@@ -51,7 +51,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"strconv"
 
 	"github.com/luminyra/rx"
 )
@@ -59,36 +58,36 @@ import (
 func main() {
 	ctx := context.Background()
 
-	// A pipeline reads left to right: numbers 1 to 20, keep multiples of 3,
-	// turn them into labels, stop after four.
-	labels := rx.Range(1, 20).
-		Filter(func(n int) bool { return n%3 == 0 }).
-		Map(func(n int) string { return "#" + strconv.Itoa(n) }).
-		Take(4)
+	type stock struct {
+		sku   string
+		units int
+	}
+	updates := rx.Just(stock{"SKU-101", 0}, stock{"SKU-102", 7}, stock{"SKU-103", 0})
+	outOfStock := updates.Filter(func(s stock) bool { return s.units == 0 }).
+		Map(func(s stock) string { return s.sku }).
+		Take(2)
 
 	// Consume it with a plain for loop...
-	for label, err := range labels.All(ctx) {
+	for sku, err := range outOfStock.All(ctx) {
 		if err != nil {
 			log.Fatal(err)
 		}
-		fmt.Println("got", label)
+		fmt.Println("out of stock:", sku)
 	}
 
 	// ...or collect everything at once.
-	all, err := labels.Collect(ctx)
+	all, err := outOfStock.Collect(ctx)
 	fmt.Println(all, err)
 }
 ```
 
 ```text
-got #3
-got #6
-got #9
-got #12
-[#3 #6 #9 #12] <nil>
+out of stock: SKU-101
+out of stock: SKU-103
+[SKU-101 SKU-103] <nil>
 ```
 
-`labels` is a description of a stream, not the stream itself: each call to `All` or `Collect` runs it again from the start.
+Each call to `All` or `Collect` starts a new subscription to `outOfStock`.
 
 <p align="center">
   <a href="https://images.luminyra.dev/luminyra/github/rx/demo.webp"><img src="https://images.luminyra.dev/luminyra/github/rx/demo.webp" alt="Two asynchronous sources feed one stream. Take ends the subscription after three events." width="760"></a>
@@ -99,40 +98,48 @@ got #12
 ### Create a stream
 
 ```go
-rx.Just("a", "b", "c")          // fixed values
-rx.Range(1, 10)                 // 1, 2, …, 10
-rx.FromSeq(slices.Values(jobs)) // any iter.Seq
-rx.FromChannel(updates)         // until the channel is closed
-rx.Interval(time.Second)        // 0, 1, 2, … every second, until cancelled
-rx.Fail[int](err)               // an immediate error
+rx.Just("created", "paid", "shipped") // fixed order statuses
+rx.Range(1, 10)                      // the first ten order IDs
+rx.FromSeq(slices.Values(orders))    // any iter.Seq
+rx.FromChannel(updates)              // until the channel is closed
+rx.Interval(time.Second)             // 0, 1, 2, … every second, until cancelled
+rx.Fail[int](err)                    // an immediate error
 ```
 
 ### Transform, filter and limit
 
 ```go
-alerts := readings.
-	Filter(func(r Reading) bool { return r.Value > threshold }).
-	Map(func(r Reading) Alert { return Alert{Sensor: r.Sensor} }).
-	Take(5) // stop after five alerts
+skus := inventory.
+	Filter(func(s Stock) bool { return s.Units < reorderPoint }).
+	Map(func(s Stock) string { return s.SKU }).
+	Take(5) // first five SKUs to restock
 ```
 
 `Skip(n)` drops the first values, and `Tap(fn)` observes values without changing them, which is handy for logging.
+
+### Batch incoming orders
+
+`rx.Buffer(orders, 100, time.Second)` emits up to 100 orders per batch.
+The first order starts a one-second timer. A full batch is ready immediately,
+and a final partial batch is delivered when the source ends.
 
 ### Call a slow service for every value
 
 `MapAsync(limit, f)` runs `f` on up to `limit` goroutines at once and emits the results as they finish; `MapAsyncOrdered` keeps the source order. While `limit` calls are running, the source waits, so a fast source cannot pile up work. The first error fails the stream and cancels the context of the other calls:
 
 ```go
-profiles := userIDs.MapAsync(8, func(ctx context.Context, id int) (Profile, error) {
-	return client.FetchProfile(ctx, id)
+products := productIDs.MapAsync(8, func(ctx context.Context, id int) (Product, error) {
+	return client.FetchProduct(ctx, id)
 })
 ```
 
 ### Keep a running result
 
 ```go
-running := rx.Just(3, 1, 4).Scan(0, func(sum, n int) int { return sum + n }) // 3, 4, 8
-total := rx.Just(3, 1, 4).Reduce(0, func(sum, n int) int { return sum + n }) // 8, when the stream ends
+deltas := rx.Just(-3, 5, -1) // inventory movements from an opening balance of 10
+add := func(units, delta int) int { return units + delta }
+running := deltas.Scan(10, add) // 7, 12, 11
+final := deltas.Reduce(10, add) // 11, when the stream ends
 ```
 
 ### Combine streams
@@ -242,11 +249,11 @@ Operators are fused into their source: a pipeline takes one lock per value, howe
 | Task | API |
 | --- | --- |
 | Sources | `Just`, `Range`, `FromSeq`, `FromChannel`, `Interval`, `Empty`, `Fail`, `New` |
-| Operators | `Map`, `MapAsync`, `MapAsyncOrdered`, `Filter`, `Tap`, `Take`, `Skip`, `Scan`, `Reduce`, `MergeWith`, `Merge` |
+| Operators | `Map`, `MapAsync`, `MapAsyncOrdered`, `Filter`, `Tap`, `Take`, `Skip`, `Scan`, `Reduce`, `MergeWith`, `Merge`, `Buffer` |
 | Consume | `All`, `Collect`, `Subscribe`, `Observer`, `Subscription` |
 | Write sources | `New`, `Producer`, `Emitter`, `Go` |
 
-The full reference with runnable examples is on [pkg.go.dev](https://pkg.go.dev/github.com/luminyra/rx). Complete programs live in [`examples/`](examples): [`pipeline`](examples/pipeline/main.go) and [`async`](examples/async/main.go).
+The full reference with runnable examples is on [pkg.go.dev](https://pkg.go.dev/github.com/luminyra/rx). Run the [order and inventory stream examples](example_test.go) with `make examples`.
 
 ## Versioning
 
