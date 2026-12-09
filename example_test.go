@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/luminyra/conc"
@@ -12,95 +11,152 @@ import (
 )
 
 func Example() {
-	labels := rx.Range(1, 20).
-		Filter(func(n int) bool { return n%3 == 0 }).
-		Map(func(n int) string { return "#" + strconv.Itoa(n) }).
-		Take(3)
-
-	values, err := labels.Collect(context.Background())
-	fmt.Println(values, err)
-	// Output: [#3 #6 #9] <nil>
+	type stock struct {
+		sku   string
+		units int
+	}
+	updates := rx.Just(stock{"SKU-101", 0}, stock{"SKU-102", 7}, stock{"SKU-103", 0})
+	skus, err := updates.Filter(func(s stock) bool { return s.units == 0 }).
+		Map(func(s stock) string { return s.sku }).
+		Take(2).Collect(context.Background())
+	fmt.Println(skus, err)
+	// Output: [SKU-101 SKU-103] <nil>
 }
 
 func ExampleObservable_All() {
-	for v, err := range rx.Just("a", "b", "c").All(context.Background()) {
+	events := rx.Just("created", "paid", "shipped")
+	for status, err := range events.All(context.Background()) {
 		if err != nil {
-			fmt.Println("error:", err)
+			fmt.Println(err)
 			break
 		}
-		fmt.Println(v)
-		if v == "b" {
-			break // stops the source
+		fmt.Println("order 42:", status)
+		if status == "paid" {
+			break
 		}
 	}
 	// Output:
-	// a
-	// b
+	// order 42: created
+	// order 42: paid
 }
 
-func ExampleObservable_Scan() {
-	running, _ := rx.Just(3, 1, 4).Scan(0, func(sum, n int) int { return sum + n }).Collect(context.Background())
-	fmt.Println(running)
-	// Output: [3 4 8]
+func ExampleObservable_accumulation() {
+	type payment struct{ orderID, cents int }
+	payments := rx.Just(payment{41, 1200}, payment{42, 300}, payment{43, 4500})
+	add := func(total int, p payment) int { return total + p.cents }
+	ctx := context.Background()
+	running, err := payments.Scan(0, add).Collect(ctx)
+	fmt.Println(running, err)
+	final, err := payments.Reduce(0, add).Collect(ctx)
+	fmt.Println(final, err)
+	// Output:
+	// [1200 1500 6000] <nil>
+	// [6000] <nil>
+}
+
+func ExampleFromChannel() {
+	events := make(chan string, 3)
+	for _, status := range []string{"created", "paid", "shipped"} {
+		events <- status
+	}
+	close(events)
+	updates, err := rx.FromChannel(events).
+		Map(func(status string) string { return "order 42: " + status }).
+		Collect(context.Background())
+	for _, update := range updates {
+		fmt.Println(update)
+	}
+	fmt.Println(err)
+	// Output:
+	// order 42: created
+	// order 42: paid
+	// order 42: shipped
+	// <nil>
+}
+
+func ExampleBuffer() {
+	orders := rx.Just(41, 42, 43)
+	batches, err := rx.Buffer(orders, 2, time.Minute).Collect(context.Background())
+	fmt.Println(batches, err)
+	// Output: [[41 42] [43]] <nil>
+}
+
+func ExampleInterval() {
+	for tick, err := range rx.Interval(time.Millisecond).All(context.Background()) {
+		if err != nil {
+			fmt.Println(err)
+			break
+		}
+		fmt.Println("inventory scan", tick+1)
+		if tick == 2 {
+			break // stop the timer after the third scan
+		}
+	}
+	// Output:
+	// inventory scan 1
+	// inventory scan 2
+	// inventory scan 3
 }
 
 func ExampleMerge() {
-	_, err := rx.Merge(rx.Just(1, 2), rx.Fail[int](errors.New("upstream down"))).Collect(context.Background())
-	fmt.Println(err)
-	// Output: upstream down
+	updates, err := rx.Merge(
+		rx.Just("order created", "order paid"),
+		rx.Fail[string](errors.New("shipment feed unavailable")),
+	).Collect(context.Background())
+	fmt.Println(updates, err)
+	// Output: [order created order paid] shipment feed unavailable
 }
 
 func ExampleObservable_MapAsyncOrdered() {
-	lookup := func(ctx context.Context, id int) (string, error) {
-		time.Sleep(time.Duration(4-id) * time.Millisecond) // later ids answer sooner
-		return "user-" + strconv.Itoa(id), nil
+	stock := map[int]int{1: 12, 2: 0, 3: 5}
+	lookup := func(_ context.Context, id int) (int, error) {
+		time.Sleep(time.Duration(4-id) * time.Millisecond) // simulate different inventory response times
+		return stock[id], nil
 	}
-	names, err := rx.Just(1, 2, 3).MapAsyncOrdered(3, lookup).Collect(context.Background())
-	fmt.Println(names, err)
-	// Output: [user-1 user-2 user-3] <nil>
+	inventory, err := rx.Just(1, 2, 3).MapAsyncOrdered(3, lookup).Collect(context.Background())
+	fmt.Println(inventory, err)
+	// Output: [12 0 5] <nil>
 }
 
 func ExampleGo() {
-	ticks := rx.New(func(ctx context.Context, e rx.Emitter[int]) func() {
-		rx.Go(ctx, func() { // instead of a go statement
-			for i := 1; i <= 3; i++ {
-				e.Next(i)
-			}
+	orders := rx.New(func(ctx context.Context, e rx.Emitter[int]) func() {
+		rx.Go(ctx, func() {
+			e.Next(42)
 			e.Complete()
 		})
 		return nil
 	})
-	bug := ticks.Map(func(n int) int {
-		if n == 2 {
-			panic("bug in Map")
-		}
-		return n
+	updates := orders.Map(func(id int) string {
+		panic(fmt.Sprintf("cannot format order %d", id))
 	})
 	defer func() {
-		p := recover().(conc.Panic) // raised on this goroutine, not on the producer's
+		p := recover().(conc.Panic)
 		fmt.Println("recovered:", p.Value)
 	}()
-	_, _ = bug.Collect(context.Background())
-	// Output: recovered: bug in Map
+	_, _ = updates.Collect(context.Background())
+	// Output: recovered: cannot format order 42
 }
 
 func ExampleNew() {
-	countdown := rx.New(func(ctx context.Context, e rx.Emitter[int]) func() {
-		for n := 3; n > 0 && ctx.Err() == nil; n-- {
-			e.Next(n)
+	events := rx.New(func(ctx context.Context, e rx.Emitter[string]) func() {
+		for _, status := range []string{"created", "paid", "shipped"} {
+			if ctx.Err() != nil {
+				return nil
+			}
+			e.Next(status)
 		}
 		e.Complete()
 		return nil
 	})
 
-	sub := countdown.Subscribe(context.Background(), rx.Observer[int]{
-		Next:     func(n int) { fmt.Println(n) },
-		Complete: func() { fmt.Println("liftoff") },
+	sub := events.Subscribe(context.Background(), rx.Observer[string]{
+		Next:     func(status string) { fmt.Println("order 42:", status) },
+		Complete: func() { fmt.Println("order stream complete") },
 	})
 	<-sub.Done()
 	// Output:
-	// 3
-	// 2
-	// 1
-	// liftoff
+	// order 42: created
+	// order 42: paid
+	// order 42: shipped
+	// order stream complete
 }
