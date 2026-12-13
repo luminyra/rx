@@ -180,13 +180,17 @@ func TestStreamPanicStopsMergedSources(t *testing.T) {
 
 func TestSynchronousPanicCleansUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		// Merge subscribes to the Interval before Just panics on this
-		// goroutine; the Interval must stop although Merge never returned its
-		// teardown.
+		// The producer subscribes to the Interval before it panics on this
+		// goroutine; the Interval must stop although the producer never
+		// returned its teardown.
 		var ticks atomic.Int32
 		healthy := Interval(time.Second).Tap(func(int) { ticks.Add(1) })
+		src := New(func(ctx context.Context, e Emitter[int]) func() {
+			healthy.Subscribe(ctx, Observer[int]{Next: e.Next})
+			panic("bug")
+		})
 		got := catchPanic(func() {
-			Merge(healthy, Just(1).Map(panicAt(1))).Subscribe(t.Context(), Observer[int]{})
+			src.Subscribe(t.Context(), Observer[int]{})
 		})
 		if got != "bug" {
 			t.Fatalf("Subscribe panic = %#v, want the original value", got)

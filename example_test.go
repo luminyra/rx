@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/luminyra/conc"
@@ -99,12 +100,24 @@ func ExampleInterval() {
 }
 
 func ExampleMerge() {
+	// The sources run at once, so values from different sources interleave
+	// in arrival order.
 	updates, err := rx.Merge(
 		rx.Just("order created", "order paid"),
+		rx.Just("stock reserved"),
+	).Collect(context.Background())
+	slices.Sort(updates)
+	fmt.Println(updates, err)
+
+	// The first failure ends the merged stream.
+	_, err = rx.Merge(
+		rx.Just("order created"),
 		rx.Fail[string](errors.New("shipment feed unavailable")),
 	).Collect(context.Background())
-	fmt.Println(updates, err)
-	// Output: [order created order paid] shipment feed unavailable
+	fmt.Println(err)
+	// Output:
+	// [order created order paid stock reserved] <nil>
+	// shipment feed unavailable
 }
 
 func ExampleObservable_MapAsyncOrdered() {

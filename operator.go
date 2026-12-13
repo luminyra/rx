@@ -2,7 +2,7 @@ package rx
 
 import (
 	"context"
-	"slices"
+	"sync"
 	"sync/atomic"
 )
 
@@ -183,8 +183,11 @@ func (o Observable[T]) MergeWith(others ...Observable[T]) Observable[T] {
 	return Merge(append([]Observable[T]{o}, others...)...)
 }
 
-// Merge emits the values of all sources as they arrive. It completes when
-// every source has completed and fails as soon as any source fails.
+// Merge emits the values of all sources as they arrive. It subscribes to
+// every source at once, each on its own goroutine started with [Go], so a
+// long or endless synchronous source does not hold back the others. It
+// completes when every source has completed and fails as soon as any source
+// fails.
 func Merge[T any](sources ...Observable[T]) Observable[T] {
 	if len(sources) == 0 {
 		return Empty[T]()
@@ -192,30 +195,26 @@ func Merge[T any](sources ...Observable[T]) Observable[T] {
 	return New(func(ctx context.Context, dst Emitter[T]) func() {
 		var remaining atomic.Int32
 		remaining.Store(int32(len(sources)))
-		// subs needs no lock: only this loop writes it, and the teardown that
-		// reads it is registered after the producer returns.
-		subs := make([]*Subscription, 0, len(sources))
+		obs := Observer[T]{
+			Next:  dst.Next,
+			Error: dst.Error,
+			Complete: func() {
+				if remaining.Add(-1) == 0 {
+					dst.Complete()
+				}
+			},
+		}
+		// Each goroutine stays until its subscription has ended, which the
+		// end of ctx brings about, so waiting for them waits for every inner
+		// teardown.
+		var subscribed sync.WaitGroup
 		for _, src := range sources {
-			if ctx.Err() != nil {
-				break
-			}
-			sub := src.Subscribe(ctx, Observer[T]{
-				Next:  dst.Next,
-				Error: dst.Error,
-				Complete: func() {
-					if remaining.Add(-1) == 0 {
-						dst.Complete()
-					}
-				},
+			subscribed.Add(1)
+			Go(ctx, func() {
+				defer subscribed.Done()
+				<-src.Subscribe(ctx, obs).Done()
 			})
-			subs = append(subs, sub)
 		}
-		return func() {
-			// Deferred, so every source is unsubscribed even if a teardown
-			// panics.
-			for _, sub := range slices.Backward(subs) {
-				defer sub.Unsubscribe()
-			}
-		}
+		return subscribed.Wait
 	})
 }

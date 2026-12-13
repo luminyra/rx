@@ -3,6 +3,7 @@ package rx
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -148,6 +149,18 @@ func TestSerialSourceError(t *testing.T) {
 	got, err := src.Collect(t.Context())
 	if !slices.Equal(got, []int{1}) || !errors.Is(err, boom) {
 		t.Fatalf("Collect = %v, %v", got, err)
+	}
+}
+
+// TestMergeSubscribesAtOnce checks that an endless synchronous source does
+// not keep Merge from subscribing to the sources after it.
+func TestMergeSubscribesAtOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	endless := Range(0, math.MaxInt)
+	got, err := Merge(endless, Just(-1)).Filter(func(v int) bool { return v < 0 }).Take(1).Collect(ctx)
+	if err != nil || !slices.Equal(got, []int{-1}) {
+		t.Fatalf("Collect = %v, %v; want [-1]", got, err)
 	}
 }
 

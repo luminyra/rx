@@ -35,7 +35,13 @@ func TestAll(t *testing.T) {
 	boom := errors.New("boom")
 	var values []int
 	var lastErr error
-	for v, err := range Just(1, 2).MergeWith(Fail[int](boom)).All(t.Context()) {
+	failing := New(func(_ context.Context, e Emitter[int]) func() {
+		e.Next(1)
+		e.Next(2)
+		e.Error(boom)
+		return nil
+	})
+	for v, err := range failing.All(t.Context()) {
 		if err != nil {
 			lastErr = err
 			continue

@@ -145,7 +145,7 @@ final := deltas.Reduce(10, add) // 11, when the stream ends
 ### Combine streams
 
 ```go
-all := rx.Merge(fromQueue, fromWebhook, fromPolling) // values as they arrive; fails on the first error
+all := rx.Merge(fromQueue, fromWebhook, fromPolling) // all sources at once, values as they arrive; fails on the first error
 more := fromQueue.MergeWith(fromWebhook)
 ```
 
@@ -228,6 +228,7 @@ ticks := rx.New(func(ctx context.Context, e rx.Emitter[time.Time]) func() {
 - `MapAsync` admits a value only when one of its `limit` slots is free; `MapAsyncOrdered` frees a slot only when the result has been emitted in order, so results held back by a slow value never exceed `limit`. The calls run on goroutines started with `rx.Go`, and the stream completes once the source has completed and every result has been emitted.
 - `All` runs the subscription on a goroutine and hands values over one at a time; the source waits for your loop body before producing the next value.
 - The subscription ends, and `Done`, `Unsubscribe`, `Collect` and `All` return, only after every goroutine started with `rx.Go` for it has returned. Called on such a goroutine, as from an `Interval` callback, `Unsubscribe` returns at once instead; wait on `Done` elsewhere if you need the end.
+- `Merge` subscribes to all of its sources at once, each on its own goroutine, so a long synchronous source does not hold back the others.
 - A panic in a stream reaches whoever waits for it. `Collect`, the loop over `All` and `Unsubscribe` re-panic with a `conc.Panic` that holds the original value and stack, after the subscription has ended and every teardown has run, even when the panic happened on another goroutine: one started by `Interval`, `FromChannel` or `rx.Go`, or the one that runs teardowns. A `runtime.Goexit` there ends the stream with an error matching `conc.ErrGoexit`. With a plain `Subscribe` nobody waits, so such a panic crashes the program like any unrecovered panic, and a synchronous source's panic simply continues on your goroutine, as any function call's would.
 
 ## Performance
