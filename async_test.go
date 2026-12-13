@@ -141,6 +141,139 @@ func TestMapAsyncSourceErrorAndTake(t *testing.T) {
 	})
 }
 
+// TestTakeBeforeMapAsync checks that nothing passes Take after it completes,
+// even when the operator after it is asynchronous and does not end the
+// subscription at once.
+func TestTakeBeforeMapAsync(t *testing.T) {
+	sum := func(acc, v int) int { return acc + v }
+	tests := []struct {
+		name      string
+		stream    func(f func(context.Context, int) (int, error)) Observable[int]
+		expected  []int
+		wantCalls int32
+	}{
+		{
+			name: "take then map",
+			stream: func(f func(context.Context, int) (int, error)) Observable[int] {
+				return Range(1, 10).Take(2).MapAsync(4, f)
+			},
+			expected:  []int{1, 2},
+			wantCalls: 2,
+		},
+		{
+			name: "take then reduce then map",
+			stream: func(f func(context.Context, int) (int, error)) Observable[int] {
+				return Just(1, 2).Take(2).Reduce(0, sum).MapAsync(2, f)
+			},
+			expected:  []int{3},
+			wantCalls: 1,
+		},
+		{
+			name: "map then take then map",
+			stream: func(f func(context.Context, int) (int, error)) Observable[int] {
+				return Range(1, 10).MapAsyncOrdered(4, func(_ context.Context, v int) (int, error) { return v, nil }).Take(1).MapAsync(4, f)
+			},
+			expected:  []int{1},
+			wantCalls: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var calls atomic.Int32
+				got, err := tt.stream(func(_ context.Context, v int) (int, error) {
+					calls.Add(1)
+					return v, nil
+				}).Collect(t.Context())
+				if err != nil || !slices.Equal(slices.Sorted(slices.Values(got)), tt.expected) {
+					t.Fatalf("Collect = %v, %v; want %v", got, err, tt.expected)
+				}
+				if n := calls.Load(); n != tt.wantCalls {
+					t.Fatalf("f called %d times, want %d", n, tt.wantCalls)
+				}
+			})
+		})
+	}
+}
+
+// TestTakeStopsSource checks that Take stops its source when it completes,
+// before the subscription ends, and that a failure the source reports after
+// that is dropped.
+func TestTakeStopsSource(t *testing.T) {
+	t.Run("huge range", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var produced atomic.Int32
+			got, err := Range(1, 1<<40).Tap(func(int) { produced.Add(1) }).Take(2).
+				MapAsync(4, func(_ context.Context, v int) (int, error) { return v, nil }).Collect(t.Context())
+			if err != nil || !slices.Equal(slices.Sorted(slices.Values(got)), []int{1, 2}) {
+				t.Fatalf("Collect = %v, %v", got, err)
+			}
+			if n := produced.Load(); n != 2 {
+				t.Fatalf("source produced %d values, want 2", n)
+			}
+		})
+	})
+	t.Run("asynchronous source", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stopped := make(chan struct{})
+			ticks := New(func(ctx context.Context, e Emitter[int]) func() {
+				Go(ctx, func() {
+					defer close(stopped)
+					for i := 0; ; i++ {
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(time.Millisecond):
+							e.Next(i)
+						}
+					}
+				})
+				return nil
+			})
+			// MapAsync keeps the subscription open after Take has completed,
+			// until the source has stopped or a second has passed.
+			got, err := ticks.Take(2).MapAsync(1, func(_ context.Context, v int) (int, error) {
+				if v == 1 {
+					select {
+					case <-stopped:
+					case <-time.After(time.Second):
+						return 0, errors.New("the source kept running after Take completed")
+					}
+				}
+				return v, nil
+			}).Collect(t.Context())
+			if err != nil || !slices.Equal(got, []int{0, 1}) {
+				t.Fatalf("Collect = %v, %v; want [0 1]", got, err)
+			}
+		})
+	})
+	t.Run("late error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// 1 is emitted at once; 2 is still running when Take completes,
+			// sees the cancellation and fails, which Take must not forward.
+			start := time.Now()
+			var canceledAfter atomic.Int64
+			got, err := Just(1, 2).MapAsync(2, func(ctx context.Context, v int) (int, error) {
+				if v == 1 {
+					return v, nil
+				}
+				<-ctx.Done()
+				canceledAfter.Store(int64(time.Since(start)))
+				return 0, ctx.Err()
+			}).Take(1).MapAsync(1, func(_ context.Context, v int) (int, error) {
+				time.Sleep(time.Second) // keep the subscription open
+				return v, nil
+			}).Collect(t.Context())
+			if err != nil || !slices.Equal(got, []int{1}) {
+				t.Fatalf("Collect = %v, %v; want [1] and no error", got, err)
+			}
+			if d := time.Duration(canceledAfter.Load()); d != 0 {
+				t.Fatalf("the running call was canceled after %s, want at once", d)
+			}
+		})
+	})
+}
+
 func TestMapAsyncPanic(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		got := catchPanic(func() {

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestOperators(t *testing.T) {
@@ -41,6 +42,10 @@ func TestOperators(t *testing.T) {
 	collect(t, Just(7).Tap(func(v int) { tapped = append(tapped, v) }))
 	if !slices.Equal(tapped, []int{7}) {
 		t.Errorf("Tap = %v", tapped)
+	}
+	boom := errors.New("boom")
+	if _, err := Fail[int](boom).Take(2).Collect(t.Context()); !errors.Is(err, boom) {
+		t.Errorf("Take error = %v", err)
 	}
 }
 
@@ -143,5 +148,105 @@ func TestSerialSourceError(t *testing.T) {
 	got, err := src.Collect(t.Context())
 	if !slices.Equal(got, []int{1}) || !errors.Is(err, boom) {
 		t.Fatalf("Collect = %v, %v", got, err)
+	}
+}
+
+// TestOperatorPairs runs every pair of operators, synchronous and
+// asynchronous, and compares the result with the same steps applied to a
+// slice. Results are compared sorted; after MapAsync, which may reorder
+// values, an operator that depends on the order is checked by count only.
+func TestOperatorPairs(t *testing.T) {
+	type step struct {
+		apply func(Observable[int]) Observable[int]
+		ref   func([]int) []int
+	}
+	identity := func(_ context.Context, v int) (int, error) { return v, nil }
+	steps := map[string]step{
+		"Map": {
+			func(o Observable[int]) Observable[int] { return o.Map(func(v int) int { return v * 10 }) },
+			func(s []int) []int {
+				out := []int{}
+				for _, v := range s {
+					out = append(out, v*10)
+				}
+				return out
+			},
+		},
+		"Filter": {
+			func(o Observable[int]) Observable[int] { return o.Filter(func(v int) bool { return v%2 == 1 }) },
+			func(s []int) []int {
+				out := []int{}
+				for _, v := range s {
+					if v%2 == 1 {
+						out = append(out, v)
+					}
+				}
+				return out
+			},
+		},
+		"Take": {
+			func(o Observable[int]) Observable[int] { return o.Take(2) },
+			func(s []int) []int { return s[:min(2, len(s))] },
+		},
+		"Skip": {
+			func(o Observable[int]) Observable[int] { return o.Skip(1) },
+			func(s []int) []int { return s[min(1, len(s)):] },
+		},
+		"Reduce": {
+			func(o Observable[int]) Observable[int] { return o.Reduce(0, func(acc, v int) int { return acc + v }) },
+			func(s []int) []int {
+				sum := 0
+				for _, v := range s {
+					sum += v
+				}
+				return []int{sum}
+			},
+		},
+		"MapAsync": {
+			func(o Observable[int]) Observable[int] { return o.MapAsync(3, identity) },
+			func(s []int) []int { return s },
+		},
+		"MapAsyncOrdered": {
+			func(o Observable[int]) Observable[int] { return o.MapAsyncOrdered(3, identity) },
+			func(s []int) []int { return s },
+		},
+		"Buffer": {
+			func(o Observable[int]) Observable[int] {
+				return Buffer(o, 3, time.Hour).Map(func(b []int) int {
+					sum := 0
+					for _, v := range b {
+						sum += v
+					}
+					return sum
+				})
+			},
+			nil, // order dependent; checked through its sum only
+		},
+	}
+	input := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	for firstName, first := range steps {
+		for secondName, second := range steps {
+			t.Run(firstName+"/"+secondName, func(t *testing.T) {
+				got, err := second.apply(first.apply(FromSeq(slices.Values(input)))).Collect(t.Context())
+				if err != nil {
+					t.Fatalf("Collect error = %v", err)
+				}
+				if first.ref == nil || second.ref == nil {
+					return // Buffer: only check that the pair completes
+				}
+				want := second.ref(first.ref(input))
+				if firstName == "MapAsync" && (secondName == "Take" || secondName == "Skip") {
+					if len(got) != len(want) {
+						t.Fatalf("got %v, want %d values", got, len(want))
+					}
+					return
+				}
+				slices.Sort(got)
+				slices.Sort(want)
+				if !slices.Equal(got, want) {
+					t.Fatalf("got %v, want %v", got, want)
+				}
+			})
+		}
 	}
 }

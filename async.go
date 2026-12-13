@@ -85,7 +85,7 @@ func (m *asyncMapper[T, R]) next(v T) {
 		return // the stream is ending
 	}
 	m.mu.Lock()
-	if m.isDone || m.isClosed {
+	if m.isDone || m.isClosed || m.isSourceDone {
 		m.mu.Unlock()
 		m.slots.Release(1)
 		return
