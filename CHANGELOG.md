@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+Released as `v0.3.0`.
+
 ### Changed
 
 - **Behavior change:** a subscription ends only after every goroutine started with `Go` for it has returned, including those of `Interval` and `FromChannel` and the user's own producers. `Done` is closed, and `Unsubscribe`, `Collect` and `All` return, at that point, so no callback is still running and a later panic in such a goroutine still reaches the consumer instead of crashing the program. A producer goroutine that ignores the end of its context now keeps the subscription from ending.
