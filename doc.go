@@ -48,7 +48,10 @@
 // from their own goroutine. Events delivered to one Observer are serialized,
 // and nothing is delivered after a terminal event, after
 // [Subscription.Unsubscribe], or after the subscription context is done.
-// Callbacks must not unsubscribe their own subscription and then wait for it.
+// A subscription ends, and Unsubscribe, Collect and All return, only after
+// every goroutine that [Go] started for it has returned. A callback may
+// unsubscribe its own subscription: on a goroutine started by Go,
+// Unsubscribe stops delivery and returns without waiting for itself.
 //
 // # Panics
 //

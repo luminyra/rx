@@ -65,6 +65,10 @@ func New[T any](produce Producer[T]) Observable[T] {
 // [Subscription.Unsubscribe] while it runs. Otherwise nobody waits for the
 // outcome, so the panic is raised again on the goroutine where it happened,
 // and a Goexit just ends the subscription without a terminal event.
+//
+// The subscription ends, and [Subscription.Done] is closed, after its
+// teardown functions have run and every goroutine that [Go] started for it
+// has returned.
 func (o Observable[T]) Subscribe(ctx context.Context, obs Observer[T]) *Subscription {
 	ctx, cancel := context.WithCancel(ctx)
 	f := faultOf(ctx)
@@ -94,22 +98,38 @@ func (o Observable[T]) Subscribe(ctx context.Context, obs Observer[T]) *Subscrip
 
 // Subscription controls a running subscription.
 type Subscription struct {
-	cancel    context.CancelFunc
-	fault     *fault // where failures of the stream are reported
-	ownsFault bool   // the subscription is the root of a plain Subscribe
-	isClosed  atomic.Bool
-	once      sync.Once
-	done      chan struct{}
+	cancel     context.CancelFunc
+	fault      *fault // where failures of the stream are reported
+	ownsFault  bool   // the subscription is the root of a plain Subscribe
+	isClosed   atomic.Bool
+	isShutDown atomic.Bool
+	done       chan struct{}
 
 	mu        sync.Mutex
 	teardowns []func()
 }
 
 // Unsubscribe stops delivery, runs the teardown functions and returns once
-// the subscription has ended. It is idempotent. Every teardown runs even if
-// one of them panics, and Unsubscribe then re-panics with a [conc.Panic]
-// holding the original value and stack.
+// the subscription has ended, including every goroutine started by [Go] for
+// it, so no callback is still running when it returns. It is idempotent.
+// Every teardown runs even if one of them panics, and Unsubscribe then
+// re-panics with a [conc.Panic] holding the original value and stack.
+//
+// Called on a goroutine started by Go, for this stream or another one, as
+// from a callback of an asynchronous source such as [Interval], Unsubscribe
+// cannot wait: the goroutine it would wait for may be its own. It then stops
+// delivery and returns at once, and the rest of the shutdown happens on
+// another goroutine after the callback returns. Wait on [Subscription.Done]
+// from elsewhere to know when it has finished. A panic in a teardown is then
+// raised where it happens, as described at [Observable.Subscribe].
 func (s *Subscription) Unsubscribe() {
+	if onStreamGoroutine() {
+		// Ending the context runs shutdown through the context.AfterFunc
+		// registered by Subscribe.
+		s.isClosed.Store(true)
+		s.cancel()
+		return
+	}
 	if !s.ownsFault { // nested in a stream whose consumer sees its failures
 		s.shutdown()
 		return
@@ -122,22 +142,31 @@ func (s *Subscription) Unsubscribe() {
 }
 
 // shutdown ends the subscription once and reports a panic or runtime.Goexit
-// in a teardown to the stream's fault before Done is closed. Concurrent
-// callers wait until the first one has finished.
+// in a teardown to the stream's fault before Done is closed. The root
+// subscription also waits for the goroutines that Go started for the stream,
+// after the teardowns, which may be what stops them. Concurrent callers wait
+// until the first one has finished.
 func (s *Subscription) shutdown() {
-	s.once.Do(func() {
-		s.isClosed.Store(true)
-		s.cancel()
-		s.mu.Lock()
-		tds := s.teardowns
-		s.teardowns = nil
-		s.mu.Unlock()
-		defer close(s.done)
-		conc.Run(func() error {
-			runAll(tds)
-			return nil
-		}, s.fault.report)
-	})
+	if !s.isShutDown.CompareAndSwap(false, true) {
+		// A channel, unlike a sync.Once, blocks durably for testing/synctest
+		// while the first caller waits for the stream's goroutines.
+		<-s.done
+		return
+	}
+	s.isClosed.Store(true)
+	s.cancel()
+	s.mu.Lock()
+	tds := s.teardowns
+	s.teardowns = nil
+	s.mu.Unlock()
+	defer close(s.done)
+	if s.ownsFault {
+		defer s.fault.wait()
+	}
+	conc.Run(func() error {
+		runAll(tds)
+		return nil
+	}, s.fault.report)
 }
 
 // runAll calls fns in order. Each call is deferred, so the rest still run

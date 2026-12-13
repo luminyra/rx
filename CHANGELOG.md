@@ -6,7 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Behavior change:** a subscription ends only after every goroutine started with `Go` for it has returned, including those of `Interval` and `FromChannel` and the user's own producers. `Done` is closed, and `Unsubscribe`, `Collect` and `All` return, at that point, so no callback is still running and a later panic in such a goroutine still reaches the consumer instead of crashing the program. A producer goroutine that ignores the end of its context now keeps the subscription from ending.
+- `Unsubscribe` called on a goroutine started with `Go`, such as from a callback of `Interval`, `MapAsync` or `Buffer`, stops delivery and returns without waiting; the rest of the shutdown runs once the callback returns.
+
 ### Fixed
+
+- Calling `Unsubscribe` from a callback downstream of `MapAsync`, `MapAsyncOrdered` or `Buffer` no longer deadlocks.
 
 - `Take` sends nothing after it completes and stops its source at once. Before, the values and the terminal event that the source kept emitting reached an asynchronous operator after it, so `Range(1, 10).Take(2).MapAsync(…)` emitted all ten values and `Take(n).Reduce(…).MapAsync(…)` emitted the result twice, and an endless source kept running until the subscription ended.
 - `MapAsync` and `MapAsyncOrdered` ignore values that arrive after their source has completed.

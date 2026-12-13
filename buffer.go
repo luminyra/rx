@@ -82,7 +82,7 @@ func Buffer[T any](o Observable[T], size int, maxWait time.Duration) Observable[
 			Complete: func() { finish(dst.Complete) },
 		})
 		return func() {
-			upstream.Unsubscribe()
+			upstream.shutdown()
 			<-done
 		}
 	})

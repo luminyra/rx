@@ -175,7 +175,7 @@ defer sub.Unsubscribe()
 
 ### Stop a stream
 
-Cancel the context, or call `Unsubscribe` on the subscription. `Done()` is closed once the subscription has ended, for whatever reason:
+Cancel the context, or call `Unsubscribe` on the subscription. `Done()` is closed once the subscription has ended, for whatever reason, including every goroutine started with `rx.Go` for it; `Unsubscribe` returns at the same point, so no callback is still running. A callback may unsubscribe its own subscription: on a goroutine started with `rx.Go`, such as the one that delivers `Interval`, `MapAsync` or `Buffer` values, `Unsubscribe` cannot wait for itself, so it stops delivery and returns at once, and the rest of the shutdown happens after the callback returns:
 
 ```go
 ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -200,7 +200,7 @@ lines := rx.New(func(ctx context.Context, e rx.Emitter[string]) func() {
 })
 ```
 
-A producer that emits from its own goroutine starts it with `rx.Go(ctx, fn)` instead of a `go` statement, so a panic downstream reaches the consumer instead of crashing the program:
+A producer that emits from its own goroutine starts it with `rx.Go(ctx, fn)` instead of a `go` statement, so a panic downstream reaches the consumer instead of crashing the program, and the subscription ends only after `fn` has returned. `fn` must return once `ctx` is done:
 
 ```go
 ticks := rx.New(func(ctx context.Context, e rx.Emitter[time.Time]) func() {
@@ -227,7 +227,7 @@ ticks := rx.New(func(ctx context.Context, e rx.Emitter[time.Time]) func() {
 - Events to one observer are serialized. After `Complete`, `Error`, `Unsubscribe` or the end of the context, nothing more is delivered, even if a producer misbehaves.
 - `MapAsync` admits a value only when one of its `limit` slots is free; `MapAsyncOrdered` frees a slot only when the result has been emitted in order, so results held back by a slow value never exceed `limit`. The calls run on goroutines started with `rx.Go`, and the stream completes once the source has completed and every result has been emitted.
 - `All` runs the subscription on a goroutine and hands values over one at a time; the source waits for your loop body before producing the next value.
-- Callbacks must not unsubscribe their own subscription and then wait for it to finish.
+- The subscription ends, and `Done`, `Unsubscribe`, `Collect` and `All` return, only after every goroutine started with `rx.Go` for it has returned. Called on such a goroutine, as from an `Interval` callback, `Unsubscribe` returns at once instead; wait on `Done` elsewhere if you need the end.
 - A panic in a stream reaches whoever waits for it. `Collect`, the loop over `All` and `Unsubscribe` re-panic with a `conc.Panic` that holds the original value and stack, after the subscription has ended and every teardown has run, even when the panic happened on another goroutine: one started by `Interval`, `FromChannel` or `rx.Go`, or the one that runs teardowns. A `runtime.Goexit` there ends the stream with an error matching `conc.ErrGoexit`. With a plain `Subscribe` nobody waits, so such a panic crashes the program like any unrecovered panic, and a synchronous source's panic simply continues on your goroutine, as any function call's would.
 
 ## Performance
