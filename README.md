@@ -1,4 +1,4 @@
-<img align="right" src="https://images.luminyra.dev/luminyra/github/rx/logo.webp" alt="Indigo and coral event pulses converging into one shared stream." width="96" height="96">
+<img align="right" src="https://images.luminyra.dev/luminyra/github/rx/logo-v5.webp" alt="A coral stream carrying amber drops through a strainer." width="96" height="96">
 
 # rx
 
