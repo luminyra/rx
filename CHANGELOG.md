@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-19
+
+Released as `v0.3.1`.
+
+### Changed
+
+- rx requires conc v0.5.0.
+
 ## [0.3.0] - 2026-12-14
 
 Released as `v0.3.0`.
