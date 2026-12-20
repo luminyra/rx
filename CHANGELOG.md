@@ -6,6 +6,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-20
+
+Released as `v0.3.2`.
+
+### Fixed
+
+- A stream callback that panics with a `*conc.Panic`, such as one returned by `conc.Protect` or `conc.Bounded`, is unwrapped like a `conc.Panic` value instead of being wrapped twice.
+
+### Changed
+
+- rx requires conc v0.5.1.
+
 ## [0.3.1] - 2026-12-19
 
 Released as `v0.3.1`.

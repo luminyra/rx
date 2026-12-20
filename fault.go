@@ -58,8 +58,15 @@ func (f *fault) report(err error, p *conc.Panic) {
 		return
 	}
 	if p != nil {
-		if inner, ok := p.Value.(conc.Panic); ok {
-			p = &inner // already carried across a goroutine, such as by resil.Hedge
+		// Already carried across a goroutine, such as by resil.Hedge, or
+		// returned by conc.Protect or conc.Bounded and panicked again.
+		switch inner := p.Value.(type) {
+		case conc.Panic:
+			p = &inner
+		case *conc.Panic:
+			if inner != nil {
+				p = inner
+			}
 		}
 	}
 	isWatched := false
