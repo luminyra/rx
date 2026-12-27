@@ -6,6 +6,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-28
+
+Released as `v0.3.3`.
+
+### Fixed
+
+- `All` waits for the loop body to finish before returning from `Next`, so a synchronous source can safely reuse a buffer. Breaking out of the loop stops `FromSeq` and `FromChannel` before they read another value.
+- `All` reports cancellation even when an asynchronous operator tries to deliver more values or complete after the loop cancels. `FromSeq` skips the iterator when the context has already ended.
+
 ## [0.3.2] - 2026-12-20
 
 Released as `v0.3.2`.
