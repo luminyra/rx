@@ -226,14 +226,14 @@ ticks := rx.New(func(ctx context.Context, e rx.Emitter[time.Time]) func() {
 - Synchronous sources such as `Just`, `Range` and `FromSeq` run on the subscribing goroutine, so `Subscribe` returns once they finish. Asynchronous sources such as `Interval` and `FromChannel` run on their own goroutine.
 - Events to one observer are serialized. After `Complete`, `Error`, `Unsubscribe` or the end of the context, nothing more is delivered, even if a producer misbehaves.
 - `MapAsync` admits a value only when one of its `limit` slots is free; `MapAsyncOrdered` frees a slot only when the result has been emitted in order, so results held back by a slow value never exceed `limit`. The calls run on goroutines started with `rx.Go`, and the stream completes once the source has completed and every result has been emitted.
-- `All` runs the subscription on a goroutine and hands values over one at a time; the source waits for your loop body before producing the next value.
+- `All` runs the subscription on a goroutine. Each delivery waits for your loop body to finish. With a synchronous pipeline, `break` stops `FromSeq` or `FromChannel` before the next read. Operators such as `Buffer` and `MapAsync` may already have taken more input.
 - The subscription ends, and `Done`, `Unsubscribe`, `Collect` and `All` return, only after every goroutine started with `rx.Go` for it has returned. Called on such a goroutine, as from an `Interval` callback, `Unsubscribe` returns at once instead; wait on `Done` elsewhere if you need the end.
 - `Merge` subscribes to all of its sources at once, each on its own goroutine, so a long synchronous source does not hold back the others.
 - A panic in a stream reaches whoever waits for it. `Collect`, the loop over `All` and `Unsubscribe` re-panic with a `conc.Panic` that holds the original value and stack, after the subscription has ended and every teardown has run, even when the panic happened on another goroutine: one started by `Interval`, `FromChannel` or `rx.Go`, or the one that runs teardowns. A `runtime.Goexit` there ends the stream with an error matching `conc.ErrGoexit`. With a plain `Subscribe` nobody waits, so such a panic crashes the program like any unrecovered panic, and a synchronous source's panic simply continues on your goroutine, as any function call's would.
 
 ## Performance
 
-Measured with the benchmarks in this repository (`make bench`; Go 1.27.4, linux/arm64, 5 CPUs, median of 6 runs). Run them on your hardware for numbers that matter to you.
+Measured with the benchmarks in this repository (`make bench`, Go 1.27.4, linux/arm64, 5 CPUs, median of 6 runs). These measurements predate the change that makes `All` wait for each loop body. Run the benchmarks on your hardware for current numbers.
 
 Pushing 1,000 values through `Range(…).Filter(…).Map(…)`:
 
@@ -243,7 +243,7 @@ Pushing 1,000 values through `Range(…).Filter(…).Map(…)`:
 | `Collect` | 11.9 µs | 12 ns |
 | `for … range All(ctx)` | 106 µs | 106 ns |
 
-Operators are fused into their source: a pipeline takes one lock per value, however many operators it has, and sources such as `Range`, `Just` and `FromSeq` take none. `All` hands every value from the source's goroutine to your loop, which costs about 100 ns; for high-throughput streams, use `Collect` or `Subscribe`.
+Operators are fused into their source. A pipeline takes one lock per value, however many operators it has, and sources such as `Range`, `Just` and `FromSeq` take none. `All` hands every value from the source's goroutine to your loop and waits for it to finish. For high-throughput streams, use `Collect` or `Subscribe`.
 
 ## API at a glance
 

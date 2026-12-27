@@ -85,10 +85,21 @@ func (o Observable[T]) All(ctx context.Context) iter.Seq2[T, error] {
 		streamCtx, cancel := context.WithCancel(ctx)
 		f := watched(cancel)
 		events := make(chan event)
+		consumed := make(chan struct{})
 		finished := make(chan struct{})
 		send := func(ev event) {
+			// If the loop already canceled the stream, a ready receiver
+			// must not win the select over Done, even for completion.
+			if streamCtx.Err() != nil {
+				return
+			}
 			select {
 			case events <- ev:
+				// Next calls are serialized. The source may reuse the
+				// value only once the loop body has finished with it.
+				if !ev.isLast {
+					<-consumed
+				}
 			case <-streamCtx.Done():
 			}
 		}
@@ -104,6 +115,7 @@ func (o Observable[T]) All(ctx context.Context) iter.Seq2[T, error] {
 		// returns, and a panic in the stream is raised here.
 		defer func() {
 			cancel()
+			close(consumed) // release Next on break or panic, after cancellation
 			<-finished
 			if p, _ := f.take(); p != nil {
 				panic(*p)
@@ -123,6 +135,7 @@ func (o Observable[T]) All(ctx context.Context) iter.Seq2[T, error] {
 				if !yield(ev.value, nil) {
 					return
 				}
+				consumed <- struct{}{}
 			case <-finished:
 				// The subscription ended without a terminal event: the stream
 				// failed, or ctx ended first.

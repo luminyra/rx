@@ -16,11 +16,17 @@ func Just[T any](values ...T) Observable[T] {
 // subscription and stops early when the subscription ends.
 func FromSeq[T any](seq iter.Seq[T]) Observable[T] {
 	return newSerial(func(ctx context.Context, e Emitter[T]) func() {
+		if ctx.Err() != nil {
+			return nil // don't enter a potentially blocking iterator
+		}
 		for v := range seq {
 			if ctx.Err() != nil {
 				return nil
 			}
 			e.Next(v)
+			if ctx.Err() != nil {
+				return nil // break or Take stopped the stream during Next
+			}
 		}
 		e.Complete()
 		return nil
@@ -56,7 +62,8 @@ func Fail[T any](err error) Observable[T] {
 func FromChannel[T any](ch <-chan T) Observable[T] {
 	return New(func(ctx context.Context, e Emitter[T]) func() {
 		Go(ctx, func() {
-			for {
+			// After a break, a ready channel could win the select over Done.
+			for ctx.Err() == nil {
 				select {
 				case <-ctx.Done():
 					return
