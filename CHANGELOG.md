@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-29
+
+Released as `v0.3.4`.
+
+### Dependencies
+
+- [`rx`](https://github.com/luminyra/rx/compare/v0.3.3...v0.3.4) updates its Go module dependencies, including `conc v0.6.0`.
+
 ## [0.3.3] - 2026-12-28
 
 Released as `v0.3.3`.
